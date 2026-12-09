@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,12 +40,18 @@ func (c *Client) callRoute(ctx context.Context, method, module, f string, route 
 	return data, err
 }
 
+var errEmptyResponse = fmt.Errorf("empty response")
+
 func (c *Client) callRaw(ctx context.Context, method, module, f string, route routeParam, params url.Values) (json.RawMessage, error) {
 	body, err := c.do(ctx, method, module, f, route, params)
 	if err != nil {
 		return nil, err
 	}
-	return unwrapResponse(body)
+	data, err := unwrapResponse(body)
+	if errors.Is(err, errEmptyResponse) {
+		return nil, fmt.Errorf("%s %s: status=%d bodyBytes=%d: %w", method, c.buildURL(method, module, f, route, params), c.lastStatus, len(body), err)
+	}
+	return data, err
 }
 
 // do sends the HTTP request. GET requests carry params in the query string;
@@ -84,6 +91,13 @@ func (c *Client) do(ctx context.Context, method, module, f string, route routePa
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+	c.lastStatus = resp.StatusCode
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		if trimmed := bytes.TrimSpace(body); json.Valid(trimmed) {
+			return body, nil
+		}
+		return nil, &Error{Kind: kindForStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("unexpected redirect: %s (body: %s)", resp.Header.Get("Location"), truncate(string(body), 300))}
 	}
 	if resp.StatusCode >= 400 {
 		return nil, &Error{Kind: kindForStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: extractErrorMessage(body)}
@@ -162,6 +176,16 @@ func (c *Client) buildURL(method, module, f string, route routeParam, params url
 		if route.Value != "" {
 			queryPairs = append(queryPairs, [2]string{route.Key, route.Value})
 		}
+	} else if c.AccessMode == AccessModePathInfo {
+		base := strings.TrimRight(c.BaseURL, "/") + "/" + module + "-" + f
+		if route.Value != "" {
+			base += "-" + route.Value
+		}
+		base += ".json"
+		if len(params) == 0 {
+			return base
+		}
+		return base + "?" + params.Encode()
 	} else {
 		// GET requests: preserve positional argument order for ZenTao router
 		key := fmt.Sprintf("%s/%s", module, f)
@@ -226,7 +250,7 @@ type rawEnvelope struct {
 func unwrapResponse(body []byte) (json.RawMessage, error) {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
-		return nil, fmt.Errorf("empty response")
+		return nil, errEmptyResponse
 	}
 
 	var env rawEnvelope
