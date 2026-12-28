@@ -327,6 +327,9 @@ var taskEditCmd = &cobra.Command{
 			if !cmd.Flags().Changed("status") {
 				taskStatus = before.Status
 			}
+			if !cmd.Flags().Changed("project") {
+				taskProjectID = fmt.Sprintf("%d", before.Project)
+			}
 			if !cmd.Flags().Changed("execution") && !cmd.Flags().Changed("project") {
 				taskExecutionID = fmt.Sprintf("%d", before.Execution)
 			}
@@ -356,9 +359,20 @@ var taskEditCmd = &cobra.Command{
 				return rerr
 			}
 		}
+		if exec == "" {
+			return fmt.Errorf("--execution 是必填参数（无法从任务详情读取时请显式提供）")
+		}
+		if taskStatus == "" {
+			return fmt.Errorf("--status 是必填参数（无法从任务详情读取时请显式提供）")
+		}
+		if taskProjectID == "" {
+			return fmt.Errorf("--project 是必填参数（无法从任务详情读取时请显式提供）")
+		}
 		if exec != "" {
 			params.Set("execution", exec)
-			params.Set("project", exec)
+		}
+		if taskProjectID != "" {
+			params.Set("project", taskProjectID)
 		}
 		if taskParentID != "" {
 			params.Set("parent", taskParentID)

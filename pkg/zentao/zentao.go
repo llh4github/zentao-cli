@@ -28,6 +28,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -57,6 +58,8 @@ type Client struct {
 	HTTP   *http.Client
 	Cookie string // sessionName=sessionID, from getSessionID
 	rand   string // session random number, used by addUser password encryption
+
+	lastStatus int
 
 	// OnSessionRefreshed callback triggered whenever the session is automatically refreshed.
 	OnSessionRefreshed func(cookie, rand string)
@@ -105,7 +108,7 @@ func New(cfg Config) *Client {
 		Account:    cfg.Account,
 		Password:   cfg.Password,
 		AccessMode: access,
-		HTTP:       &http.Client{Timeout: timeout, Transport: transport},
+		HTTP:       &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -117,6 +120,36 @@ func (c *Client) GetRand() string {
 // SetRand sets the session rand value (e.g. restored from session cache).
 func (c *Client) SetRand(r string) {
 	c.rand = r
+}
+
+// sessionID obtains the unauthenticated PHP session identifier using the
+// endpoint style selected by the configured routing mode.
+func (c *Client) sessionID(ctx context.Context) (json.RawMessage, error) {
+	if c.AccessMode != AccessModePathInfo {
+		return c.callRaw(ctx, http.MethodGet, "api", "getSessionID", routeParam{}, nil)
+	}
+
+	u := strings.TrimRight(c.BaseURL, "/") + "/api-getSessionID.json"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Referer", c.BaseURL)
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, &Error{Kind: kindForStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: extractErrorMessage(body)}
+	}
+	return unwrapResponse(body)
 }
 
 // Login performs the session handshake: getSessionID then user/login.
@@ -131,7 +164,7 @@ func (c *Client) Login(ctx context.Context) error {
 	}
 
 	// 1. session handshake.
-	data, err := c.callRaw(ctx, http.MethodGet, "api", "getSessionID", routeParam{}, nil)
+	data, err := c.sessionID(ctx)
 	if err != nil {
 		return fmt.Errorf("getSessionID: %w", err)
 	}

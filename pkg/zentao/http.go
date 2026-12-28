@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,22 +30,37 @@ func (c *Client) call(ctx context.Context, method, module, f string, params url.
 // callRoute is call with a route parameter baked into the URL.
 func (c *Client) callRoute(ctx context.Context, method, module, f string, route routeParam, params url.Values) (json.RawMessage, error) {
 	data, err := c.callRaw(ctx, method, module, f, route, params)
-	if err != nil && IsAuthError(err) && c.Account != "" && c.Password != "" {
-		// Session expired or unauthenticated: attempt transparent re-login and retry.
-		// Permission failures are excluded: re-login cannot fix them.
-		if loginErr := c.Login(ctx); loginErr == nil {
+	if err != nil {
+		if errors.Is(err, errEmptyResponse) {
+			// Intermittent empty 200 from the server: retry once before giving up.
 			return c.callRaw(ctx, method, module, f, route, params)
+		}
+		if IsAuthError(err) && c.Account != "" && c.Password != "" {
+			// Session expired or unauthenticated: attempt transparent re-login and retry.
+			// Permission failures are excluded: re-login cannot fix them.
+			if loginErr := c.Login(ctx); loginErr == nil {
+				return c.callRaw(ctx, method, module, f, route, params)
+			}
 		}
 	}
 	return data, err
 }
 
+var errEmptyResponse = fmt.Errorf("empty response")
+
 func (c *Client) callRaw(ctx context.Context, method, module, f string, route routeParam, params url.Values) (json.RawMessage, error) {
 	body, err := c.do(ctx, method, module, f, route, params)
 	if err != nil {
+		if errors.Is(err, errEmptyResponse) {
+			return nil, fmt.Errorf("%w: %s %s: status=%d bodyBytes=%d: empty response", errEmptyResponse, method, c.buildURL(method, module, f, route, params), c.lastStatus, len(body))
+		}
 		return nil, err
 	}
-	return unwrapResponse(body)
+	data, err := unwrapResponse(body)
+	if errors.Is(err, errEmptyResponse) {
+		return nil, fmt.Errorf("%w: %s %s: status=%d bodyBytes=%d: empty response", errEmptyResponse, method, c.buildURL(method, module, f, route, params), c.lastStatus, len(body))
+	}
+	return data, err
 }
 
 // do sends the HTTP request. GET requests carry params in the query string;
@@ -77,7 +93,7 @@ func (c *Client) do(ctx context.Context, method, module, f string, route routePa
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %s", errEmptyResponse, err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -85,8 +101,22 @@ func (c *Client) do(ctx context.Context, method, module, f string, route routePa
 	if err != nil {
 		return nil, err
 	}
+	c.lastStatus = resp.StatusCode
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		if trimmed := bytes.TrimSpace(body); json.Valid(trimmed) {
+			return body, nil
+		}
+		msg := fmt.Sprintf("unexpected redirect: %s (body: %s)", resp.Header.Get("Location"), truncate(string(body), 300))
+		if resp.StatusCode == http.StatusFound && isPasswordChangeRedirect(resp.Header.Get("Location"), body) {
+			return nil, authError(fmt.Sprintf("%s; 请先在 Web 端修改初始密码", msg))
+		}
+		return nil, &Error{Kind: kindForStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: msg}
+	}
 	if resp.StatusCode >= 400 {
 		return nil, &Error{Kind: kindForStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: extractErrorMessage(body)}
+	}
+	if len(body) == 0 {
+		return nil, fmt.Errorf("%w: %s %s: status=%d bodyBytes=0: empty response", errEmptyResponse, method, u, resp.StatusCode)
 	}
 	return body, nil
 }
@@ -162,6 +192,16 @@ func (c *Client) buildURL(method, module, f string, route routeParam, params url
 		if route.Value != "" {
 			queryPairs = append(queryPairs, [2]string{route.Key, route.Value})
 		}
+	} else if c.AccessMode == AccessModePathInfo {
+		base := strings.TrimRight(c.BaseURL, "/") + "/" + module + "-" + f
+		if route.Value != "" {
+			base += "-" + route.Value
+		}
+		base += ".json"
+		if len(params) == 0 {
+			return base
+		}
+		return base + "?" + params.Encode()
 	} else {
 		// GET requests: preserve positional argument order for ZenTao router
 		key := fmt.Sprintf("%s/%s", module, f)
@@ -226,7 +266,7 @@ type rawEnvelope struct {
 func unwrapResponse(body []byte) (json.RawMessage, error) {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
-		return nil, fmt.Errorf("empty response")
+		return nil, errEmptyResponse
 	}
 
 	var env rawEnvelope
@@ -361,6 +401,24 @@ func isUnauthenticatedError(msg string) bool {
 		(strings.Contains(msg, "SQLSTATE[23000]") && strings.Contains(msg, "openedBy"))
 }
 
+// isPasswordChangeRedirect reports whether the response is a 302/HTML body
+// redirect to ZenTao's forced password-change page. When true, the error is
+// classified as auth with a recovery hint rather than leaking the HTML page
+// into error.message.
+func isPasswordChangeRedirect(location string, body []byte) bool {
+	if strings.Contains(location, "my-changePassword") || strings.Contains(location, "changepassword") {
+		return true
+	}
+	s := string(body)
+	if strings.Contains(s, "my-changePassword") || strings.Contains(s, "changepassword") {
+		return true
+	}
+	if strings.Contains(s, "地盘-修改密码") || strings.Contains(s, "修改密码") {
+		return true
+	}
+	return false
+}
+
 // decodeData unwraps the double-encoded "data" field: when raw is a quoted
 // JSON string it decodes it once and returns the inner JSON; otherwise the
 // value is returned unchanged.
@@ -443,6 +501,12 @@ func stripHTML(src string) string {
 func extractErrorMessage(body []byte) string {
 	s := string(body)
 
+	// Detect forced password-change page early: return a short hint instead of
+	// leaking the full HTML into error.message.
+	if isPasswordChangeRedirect("", body) {
+		return "session requires password change (redirected to change password page)"
+	}
+
 	// Extract triggerError('...') content if present
 	if idx := strings.Index(s, "triggerError('"); idx != -1 {
 		rest := s[idx+len("triggerError('"):]
@@ -509,6 +573,8 @@ func kindForStatus(status int) ErrorKind {
 		return KindAuth
 	case http.StatusForbidden:
 		return KindPermission
+	case http.StatusFound, http.StatusMovedPermanently:
+		return KindTransport
 	default:
 		return KindAPI
 	}

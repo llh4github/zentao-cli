@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/windosx/zentao-cli/internal/output"
 )
 
 var schemaCmd = &cobra.Command{
@@ -16,9 +17,8 @@ var schemaCmd = &cobra.Command{
 		if len(args) > 0 {
 			targetCmd = findSubcommand(RootCmd, args)
 			if targetCmd == nil {
-				return printer.Success(map[string]any{
-					"error": "command not found",
-				})
+				printer.Fail(output.ExitCodeValidation, "validation", "command not found: "+strings.Join(args, " "), nil)
+				return nil
 			}
 		}
 

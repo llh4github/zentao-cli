@@ -949,3 +949,80 @@ func TestClient_ExecutionFlow(t *testing.T) {
 		t.Fatalf("ExecutionBug failed: %v", err)
 	}
 }
+
+func TestClient_Login_PathInfo(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.RequestURI())
+		switch r.URL.Path {
+		case "/zentao/api-getSessionID.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": `{"sessionName":"zentaosid","sessionID":"path123","rand":"r1"}`})
+		case "/zentao/user-login.json":
+			_ = r.ParseForm()
+			if r.FormValue("account") != "testuser" || r.FormValue("password") != "Test@123456" {
+				t.Errorf("unexpected login form")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "user": map[string]any{"id": "1"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := New(Config{URL: server.URL + "/zentao", Account: "testuser", Password: "Test@123456", AccessMode: AccessModePathInfo})
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login failed: %v", err)
+	}
+	want := []string{"GET /zentao/api-getSessionID.json", "POST /zentao/user-login.json"}
+	if strings.Join(requests, "\n") != strings.Join(want, "\n") {
+		t.Errorf("requests = %v, want %v", requests, want)
+	}
+}
+
+func TestClient_MyTasks_PathInfoGET(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/zentao/my-task.json" || r.URL.Query().Get("type") != "assignedTo" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":"{\"tasks\":[{\"id\":1}]}"}`))
+	}))
+	defer server.Close()
+
+	client := New(Config{URL: server.URL + "/zentao", AccessMode: AccessModePathInfo})
+	if _, err := client.MyTasks(context.Background(), nil); err != nil {
+		t.Fatalf("MyTasks failed: %v", err)
+	}
+}
+
+func TestClient_MyTasks_IgnoresBusinessJSONRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/my-changePassword.json")
+		w.WriteHeader(http.StatusFound)
+		_, _ = w.Write([]byte(`{"status":"success","data":"{\"tasks\":[{\"id\":1}]}"}`))
+	}))
+	defer server.Close()
+
+	client := New(Config{URL: server.URL, AccessMode: AccessModePathInfo})
+	if _, err := client.MyTasks(context.Background(), nil); err != nil {
+		t.Fatalf("MyTasks failed: %v", err)
+	}
+}
+
+func TestClient_TaskView_EmptyResponseDiagnostic(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := New(Config{URL: server.URL, AccessMode: AccessModePathInfo})
+	_, err := client.TaskView(context.Background(), "21273")
+	if err == nil {
+		t.Fatal("expected empty response error")
+	}
+	for _, want := range []string{"GET", server.URL + "/task-view.json", "200", "0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err, want)
+		}
+	}
+}

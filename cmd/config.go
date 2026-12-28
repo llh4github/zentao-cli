@@ -65,19 +65,17 @@ var configShowCmd = &cobra.Command{
 	Use:   "show",
 	Short: "查看当前生效的配置参数与会话信息",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		maskedPassword := ""
-		if runtimeOpts.Password != "" {
-			maskedPassword = "******"
-		}
 		safeOpts := map[string]any{
 			"configFile": runtimeOpts.ConfigFile,
 			"url":        runtimeOpts.URL,
 			"account":    runtimeOpts.Account,
-			"password":   maskedPassword,
 			"accessMode": runtimeOpts.AccessMode,
 			"output":     runtimeOpts.Output,
 			"timeout":    runtimeOpts.Timeout,
 			"insecure":   runtimeOpts.Insecure,
+		}
+		if runtimeOpts.Password != "" {
+			safeOpts["password"] = "******"
 		}
 		return printer.Success(safeOpts)
 	},

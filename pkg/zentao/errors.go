@@ -16,6 +16,9 @@ const (
 	KindAuth ErrorKind = "auth"
 	// KindPermission means the request was authenticated but not allowed.
 	KindPermission ErrorKind = "permission"
+	// KindTransport covers network-level failures (empty responses, EOF,
+	// connection resets, unexpected redirects to login/password-change pages).
+	KindTransport ErrorKind = "transport"
 	// KindAPI covers every other ZenTao-side failure (form validation,
 	// server errors, malformed envelopes).
 	KindAPI ErrorKind = "api"

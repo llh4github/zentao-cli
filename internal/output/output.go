@@ -36,6 +36,7 @@ const (
 	ExitCodeAPI        = 1
 	ExitCodeAuth       = 2
 	ExitCodeValidation = 3
+	ExitCodeTransport  = 4
 	ExitCodeInternal   = 5
 )
 
@@ -178,9 +179,9 @@ func (p *Printer) Fail(code int, category, message string, details any) {
 		encoder := yaml.NewEncoder(&buf)
 		encoder.SetIndent(2)
 		_ = encoder.Encode(resp)
-		_, _ = fmt.Fprint(p.Err, buf.String())
+		_, _ = fmt.Fprintln(p.Out, buf.String())
 	case FormatTable, FormatText:
-		_, _ = fmt.Fprintf(p.Err, "Error [%s]: %s\n", category, message)
+		_, _ = fmt.Fprintln(p.Err, "Error ["+category+"]: "+message)
 		if details != nil {
 			_, _ = fmt.Fprintf(p.Err, "Details: %v\n", details)
 		}
@@ -189,9 +190,9 @@ func (p *Printer) Fail(code int, category, message string, details any) {
 	default:
 		encoded, err := json.MarshalIndent(resp, "", "  ")
 		if err == nil {
-			_, _ = fmt.Fprintln(p.Err, string(encoded))
+			_, _ = fmt.Fprintln(p.Out, string(encoded))
 		} else {
-			_, _ = fmt.Fprintf(p.Err, `{"ok":false,"outcome":"failure","error":{"code":%d,"category":%q,"message":%q}}`+"\n", code, category, message)
+			_, _ = fmt.Fprintf(p.Out, `{"ok":false,"outcome":"failure","error":{"code":%d,"category":%q,"message":%q}}`+"\n", code, category, message)
 		}
 	}
 }

@@ -62,7 +62,7 @@ var webTaskIDRegex = regexp.MustCompile(`/task/(\d+)`)
 
 func TestTaskCommands_ValidationAndExecution(t *testing.T) {
 	fakeTaskState = map[string]map[string]any{
-		"101": {"id": 101, "name": "Task 1", "status": "wait", "execution": 109},
+		"101": {"id": 101, "name": "Task 1", "type": "devel", "project": 109, "status": "wait", "execution": 109},
 	}
 	t.Cleanup(func() { fakeTaskState = nil })
 
@@ -276,6 +276,58 @@ func TestTaskCommands_ValidationAndExecution(t *testing.T) {
 	}
 }
 
+func TestTaskEdit_PreservesProjectSeparateFromExecution(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZENTAO_NO_KEYRING", "1")
+	fakeTaskState = map[string]map[string]any{
+		"101": {"id": 101, "name": "old", "type": "devel", "project": 292, "status": "wait", "execution": 294, "parent": 21273, "keywords": "old"},
+	}
+	t.Cleanup(func() { fakeTaskState = nil })
+
+	var editProject string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := r.URL.Query().Get("m")
+		f := r.URL.Query().Get("f")
+		switch {
+		case m == "api" && f == "getSessionID":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": `{"sessionName":"zentaosid","sessionID":"s","rand":"r"}`})
+		case m == "user" && f == "login":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "user": map[string]any{"id": "1"}})
+		case m == "task" && f == "view":
+			_, _ = w.Write([]byte(`{"status":"success","data":"{\"task\":{\"id\":101,\"name\":\"old\",\"type\":\"devel\",\"project\":292,\"execution\":294,\"parent\":21273,\"status\":\"wait\",\"keywords\":\"old\"}}"}`))
+		case m == "task" && f == "edit":
+			_ = r.ParseForm()
+			editProject = r.FormValue("project")
+			_, _ = w.Write([]byte(`{"result":"success","message":"saved"}`))
+		case strings.HasPrefix(r.URL.Path, "/api.php/v1/tasks/101") && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(fakeTaskState["101"])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	flagOpts = config.Options{AccessMode: "GET"}
+	buf := new(bytes.Buffer)
+	RootCmd.SetOut(buf)
+	RootCmd.SetErr(buf)
+	RootCmd.SetArgs([]string{"auth", "login", "-u", server.URL, "-a", "admin", "-p", "123456", "-m", "GET"})
+	if err := RootCmd.Execute(); err != nil {
+		t.Fatalf("login failed: %v", err)
+	}
+
+	resetTaskFlags()
+	buf.Reset()
+	flagOpts = config.Options{AccessMode: "GET"}
+	RootCmd.SetArgs([]string{"task", "edit", "--id", "101", "--execution", "294", "--name", "new", "--type", "devel", "--keywords", "new"})
+	if err := RootCmd.Execute(); err != nil {
+		t.Fatalf("edit failed: %v", err)
+	}
+	if editProject != "292" {
+		t.Fatalf("project = %q, want 292", editProject)
+	}
+}
+
 func TestTaskCreate_LeftFieldAndAlertError(t *testing.T) {
 	fakeTaskState = map[string]map[string]any{
 		"101": {"id": 101, "name": "Task 1", "status": "wait", "execution": 101},
@@ -419,6 +471,7 @@ func TestTaskDefects_ViewFallback_AssignedToFilter_EditKeepTimes_FinishPastDate(
 	state := map[string]any{
 		"id":           101,
 		"name":         "Parent Task",
+		"project":      109,
 		"status":       "done",
 		"type":         "devel",
 		"execution":    109,
