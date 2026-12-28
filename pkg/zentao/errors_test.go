@@ -2,6 +2,7 @@ package zentao
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -209,5 +210,72 @@ func TestUnwrapResponse_DoubleEncodedLoginExpired(t *testing.T) {
 	_, err = unwrapResponse(sqlstateBody)
 	if err == nil || !IsAuthError(err) {
 		t.Fatalf("expected IsAuthError=true for SQLSTATE openedBy null, got: %v", err)
+	}
+}
+
+func TestIsPasswordChangeRedirect(t *testing.T) {
+	tests := []struct {
+		name     string
+		location string
+		body     string
+		want     bool
+	}{
+		{"location contains my-changePassword", "/zentao/my-changePassword.json", "", true},
+		{"location contains changepassword", "/zentao/changepassword", "", true},
+		{"body contains my-changePassword", "", `<html><a href="/zentao/my-changePassword.json">修改密码</a></html>`, true},
+		{"body contains 地盘-修改密码", "", `<title>地盘-修改密码 - 禅道</title>`, true},
+		{"body contains 修改密码", "", `<title>请修改密码</title>`, true},
+		{"normal redirect", "/zentao/my/task", "", false},
+		{"empty", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isPasswordChangeRedirect(tt.location, []byte(tt.body))
+			if got != tt.want {
+				t.Errorf("isPasswordChangeRedirect(%q, %q) = %v, want %v", tt.location, tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCallRoute_RetriesEmptyResponse(t *testing.T) {
+	var callCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		if callCount == 1 {
+			// First call returns empty 200
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		// Second call succeeds
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   `[{"id":"1","name":"test"}]`,
+		})
+	}))
+	defer server.Close()
+
+	client := New(Config{
+		URL:        server.URL,
+		Account:    "test",
+		Password:   "test",
+		AccessMode: AccessModeGET,
+	})
+
+	// Use a context that allows retry
+	ctx := context.Background()
+	data, err := client.callRoute(ctx, http.MethodGet, "my", "task", routeParam{}, urlValues())
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got: %v", err)
+	}
+	if callCount != 2 {
+		t.Errorf("expected 2 calls (retry), got %d", callCount)
+	}
+	var result []map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatalf("invalid response data: %v", err)
+	}
+	if len(result) != 1 || result[0]["id"] != "1" {
+		t.Errorf("unexpected result: %v", result)
 	}
 }

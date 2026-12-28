@@ -170,14 +170,14 @@ func TestPrinter_Success_Text_KeyValue(t *testing.T) {
 }
 
 func TestPrinter_Fail(t *testing.T) {
-	var stderr bytes.Buffer
+	var stdout bytes.Buffer
 	p := New("json")
-	p.Err = &stderr
+	p.Out = &stdout
 
 	p.Fail(ExitCodeAuth, "auth", "invalid credentials", map[string]string{"account": "admin"})
 
 	var resp Response
-	if err := json.Unmarshal(stderr.Bytes(), &resp); err != nil {
+	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid json error output: %v", err)
 	}
 	if resp.OK || resp.Outcome != "failure" {
@@ -190,12 +190,12 @@ func TestPrinter_Fail(t *testing.T) {
 
 func TestPrinter_Fail_AllFormats(t *testing.T) {
 	// 1. Fail YAML
-	var stderrYAML bytes.Buffer
+	var stdoutYAML bytes.Buffer
 	pYAML := New("yaml")
-	pYAML.Err = &stderrYAML
+	pYAML.Out = &stdoutYAML
 	pYAML.Fail(ExitCodeValidation, "validation", "invalid param", nil)
-	if !strings.Contains(stderrYAML.String(), "outcome: failure") {
-		t.Errorf("expected yaml failure envelope, got %s", stderrYAML.String())
+	if !strings.Contains(stdoutYAML.String(), "outcome: failure") {
+		t.Errorf("expected yaml failure envelope, got %s", stdoutYAML.String())
 	}
 
 	// 2. Fail Table
